@@ -1,0 +1,115 @@
+name: Build and Release L2TP
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag and version (for example, v1.0.0)'
+        required: true
+        default: 'latest'
+
+permissions:
+  contents: read
+
+env:
+  BINARY_NAME: l2tp-server
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.set_version.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, goarch: amd64, goarm: '' }
+          - { arch: arm64, goarch: arm64, goarm: '' }
+          - { arch: armv7, goarch: arm, goarm: '7' }
+          - { arch: armv6, goarch: arm, goarm: '6' }
+          - { arch: armv5, goarch: arm, goarm: '5' }
+          - { arch: '386', goarch: '386', goarm: '' }
+          - { arch: s390x, goarch: s390x, goarm: '' }
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set version
+        id: set_version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]] || {
+            echo "version must contain only letters, numbers, dots, underscores, or hyphens" >&2
+            exit 1
+          }
+          git check-ref-format "refs/tags/$VERSION" || {
+            echo "version is not a valid Git tag" >&2
+            exit 1
+          }
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.set_version.outputs.version }}
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: 0
+          BUILD_TAGS: with_quic,with_grpc,with_utls,with_acme,with_gvisor,with_tailscale,with_openconnect,with_openvpn,badlinkname,tfogo_checklinkname0
+        run: |
+          PACKAGE="${BINARY_NAME}-linux-${{ matrix.arch }}"
+          mkdir -p "$PACKAGE/doc/usage"
+
+          go build -trimpath -tags "$BUILD_TAGS" \
+            -ldflags "-checklinkname=0 -s -w -buildid= -X main.version=${VERSION}" \
+            -o "$PACKAGE/${BINARY_NAME}" ./cmd/l2tp/
+
+          cp README.md LICENSE "$PACKAGE/"
+          cp doc/security.md "$PACKAGE/doc/"
+          cp doc/usage/l2tp.md doc/usage/config.example.json "$PACKAGE/doc/usage/"
+          tar -czf "${PACKAGE}.tar.gz" "$PACKAGE"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-linux-${{ matrix.arch }}
+          path: ${{ env.BINARY_NAME }}-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Create Release
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum -- *.tar.gz > SHA256SUMS.txt
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.build.outputs.version }}
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

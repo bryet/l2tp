@@ -1,0 +1,40 @@
+{
+  "log": { "level": "info", "timestamp": true },
+  "inbounds": [
+    {
+      "type": "l2tp",
+      "tag": "l2tp-ipsec",
+      "listen": "0.0.0.0",
+      "listen_port": 500,
+      "public_ip": "192.0.2.10",
+      "psk": "replace-with-a-random-psk",
+      "pool": "10.20.0.0/24",
+      "users": [
+        { "name": "vpn-user", "password": "replace-with-a-random-password" }
+      ]
+    }
+  ],
+  "dns": {
+    "servers": [],
+    "rules": []
+  },
+  "outbounds": [
+    {
+      "tag": "direct",
+      "type": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": [
+          "dns"
+        ],
+        "action": "hijack-dns"
+      }
+    ]
+  }
+}
