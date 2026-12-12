@@ -1,0 +1,27 @@
+# 隔离网络集成测试
+
+以下命令覆盖完整拨号和真实 ICMP，需要 Linux、`unshare`、`ip`、创建网络命名空间的权限及客户端测试用的 `/dev/net/tun`。服务端仍使用内存设备。先在项目根目录使用 [README 构建命令](../README.md#编译与使用)中的 `tags` 赋值，再在同一个 shell 中执行：
+
+```sh
+(
+  set -eu
+  : "${tags:?请先设置 README 中的构建标签}"
+  tmp=$(mktemp -d)
+  trap 'rm -f -- "$tmp/runtime.test" "$tmp/l2tp.test"; rmdir -- "$tmp"' EXIT
+
+  GOWORK=off go test -mod=readonly -tags "$tags" -ldflags '-checklinkname=0' -c -o "$tmp/runtime.test" ./internal/runtime
+  GOWORK=off go test -mod=readonly -tags "$tags" -ldflags '-checklinkname=0' -c -o "$tmp/l2tp.test" ./l2tp
+
+  unshare --net -- sh -ec '
+    ip link set lo up
+    ip link add l2tp-test0 type dummy
+    ip addr add 192.0.2.10/24 dev l2tp-test0
+    ip link set l2tp-test0 up
+    ip route add default dev l2tp-test0
+    SUI_L2TP_INTEGRATION=1 "$1/runtime.test" -test.v -test.count=1 -test.run "^TestL2TPFullPipeline$"
+    SUI_L2TP_ICMP_INTEGRATION=1 "$1/l2tp.test" -test.v -test.count=1 -test.run "^TestSessionStackICMPRealPingPort$"
+  ' sh "$tmp"
+)
+```
+
+先编译测试二进制，再进入网络命名空间。若 `unshare` 失败，不要在宿主网络中直接启用完整拨号测试。
